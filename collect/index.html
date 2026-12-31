@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AirScript: letter collection</title>
+<style>
+  :root {
+    --bg: #f4f6f5; --ink: #14211d; --muted: #55645e; --line: #cdd6d2;
+    --card: #ffffff; --accent: #0b6b50; --on-accent: #ffffff; --bad: #a8321f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #101715; --ink: #e8efec; --muted: #9dada6; --line: #2f3c37;
+      --card: #18211e; --accent: #5fd3ac; --on-accent: #08261c; --bad: #ff9a85;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 17px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 1040px; margin: 0 auto; padding: 28px 20px 48px; }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin: 0 0 8px; }
+  h2 { font-size: 1.05rem; margin: 24px 0 6px; }
+  p { margin: 0 0 12px; max-width: 62ch; }
+  ol { margin: 0 0 16px; padding-left: 1.3em; max-width: 62ch; }
+  .muted { color: var(--muted); }
+  .narrow { max-width: 640px; margin: 0 auto; }
+  label.row { display: flex; gap: 10px; align-items: flex-start; margin: 10px 0; }
+  label.row input { margin-top: 6px; }
+  select, input[type=text] {
+    font: inherit; color: inherit; background: var(--card);
+    border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; width: 100%; max-width: 320px;
+  }
+  button {
+    font: inherit; font-weight: 600; border-radius: 8px; padding: 11px 20px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--card); color: var(--ink);
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+
+  #record { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 24px; align-items: start; }
+  #stage { position: relative; background: #000; border-radius: 12px; overflow: hidden; aspect-ratio: 4 / 3; }
+  #stage video, #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #stage video { transform: scaleX(-1); }
+  #stage.rec { outline: 5px solid var(--accent); }
+  #target { font-size: 8.5rem; line-height: 1; font-weight: 700; margin: 0 0 10px; }
+  #status { min-height: 3.1em; font-weight: 600; margin: 0 0 14px; }
+  #status.bad { color: var(--bad); }
+  #hold { width: 100%; padding: 18px; touch-action: none; user-select: none; -webkit-user-select: none; }
+  progress { width: 100%; height: 10px; accent-color: var(--accent); }
+  @media (max-width: 760px) {
+    #record { grid-template-columns: 1fr; gap: 14px; }
+    #target { font-size: 4.5rem; }
+  }
+</style>
+</head>
+<body>
+<main>
+
+  <section id="intro" class="narrow">
+    <h1>Write letters in the air</h1>
+    <p>You'll write each letter of the alphabet with your finger while your webcam follows your fingertip. This helps train a model to read air-writing. It takes about 10 minutes, and you can stop early.</p>
+
+    <h2>How it works</h2>
+    <ol>
+      <li>Sit so the camera can see your hand, with light in front of you.</li>
+      <li>Point your index finger up and move it to where the letter starts.</li>
+      <li>Hold the <strong>space bar</strong> with your other hand, write the capital letter, then let go.</li>
+      <li>Write each letter in one continuous movement, even letters like A or X. Include every line, such as the bar across the A.</li>
+    </ol>
+
+    <h2>What gets saved</h2>
+    <p>Only the positions and timing of your fingertip, thumb, wrist and knuckle, plus your answer below. Your video never leaves this device and isn't recorded. Nothing is sent automatically: you get a file at the end and choose whether to share it.</p>
+
+    <h2><label for="handed">Which hand will you write with?</label></h2>
+    <select id="handed">
+      <option value="">Choose one</option>
+      <option value="right">Right</option>
+      <option value="left">Left</option>
+    </select>
+
+    <h2><label for="code">Done this before? Enter your code</label></h2>
+    <input type="text" id="code" placeholder="Leave empty if it's your first time" autocomplete="off" maxlength="6">
+
+    <label class="row"><input type="checkbox" id="consent"> <span>I agree that the finger positions I share can be used to train this model and may be published in its dataset under a random code, without my name.</span></label>
+
+    <p id="introError" role="alert" style="color:var(--bad)"></p>
+    <div class="actions"><button class="primary" id="start">Turn on camera and start</button></div>
+  </section>
+
+  <section id="resume" class="narrow" hidden>
+    <h1>Pick up where you left off?</h1>
+    <p id="resumeText"></p>
+    <p id="resumeError" role="alert" style="color:var(--bad)"></p>
+    <div class="actions">
+      <button class="primary" id="continue">Continue</button>
+      <button id="resumeDownload">Download those letters</button>
+      <button id="discard">Delete them and start as a new person</button>
+    </div>
+  </section>
+
+  <section id="record" hidden>
+    <div id="stage"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
+    <div>
+      <div class="muted">Write this letter</div>
+      <div id="target" aria-live="polite"></div>
+      <p class="muted" style="margin-bottom:8px">Include every line, in one movement.</p>
+      <p id="status" role="status"></p>
+      <button id="hold" class="primary">Hold space (or this button) to write</button>
+      <div class="actions"><button id="redo">Redo last</button><button id="finish">Finish early</button></div>
+      <p class="muted" id="count" style="margin:18px 0 4px"></p>
+      <progress id="bar" aria-label="Letters completed"></progress>
+    </div>
+  </section>
+
+  <section id="done" class="narrow" hidden>
+    <h1>Thank you!</h1>
+    <p id="doneText"></p>
+    <p>Download your file, then send it to the person who invited you.</p>
+    <p>Your code is <strong id="doneCode"></strong>. Keep it in case you do this again.</p>
+    <div class="actions">
+      <button class="primary" id="download">Download my file</button>
+      <button id="back">Record more letters</button>
+      <button id="next">Start with a new person</button>
+    </div>
+    <p id="doneNote" class="muted" role="status" style="margin-top:14px"></p>
+  </section>
+
+</main>
+
+<script type="module">
+// ---------- Settings ----------
+const LETTERS = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+const ROUNDS = 5;               // times each person writes every letter
+const MIN_POINTS = 8;           // fewer tracked frames than this = rejected
+const MAX_LOST = 0.25;          // rejected if the hand is missing in more than 25% of frames
+const MIN_SIZE = 0.08;          // letter must span at least 8% of the frame height
+const MAX_MS = 15000;           // stop a recording automatically after 15 s
+// Keep this version: newer releases (checked 1.5.0) send usage metrics to Google, which would
+// make the privacy text on this page untrue and require asking volunteers for extra consent.
+const LIB = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21";
+const MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+// MediaPipe landmark numbers -> names used in the saved file
+const JOINTS = { tip: 8, thumb: 4, wrist: 0, knuckle: 9 };
+const STORE = "airscript-session-v1";
+
+// ---------- Helpers ----------
+const $ = id => document.getElementById(id);
+const round4 = n => Math.round(n * 1e4) / 1e4;
+const show = id => ["intro", "resume", "record", "done"].forEach(s => $(s).hidden = s !== id);
+
+function shuffle(list) {
+  const a = [...list];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function newCode() {
+  const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";   // no 0/O or 1/I/L
+  return [...crypto.getRandomValues(new Uint32Array(6))].map(n => chars[n % chars.length]).join("");
+}
+
+// ---------- Session (kept in this browser so a refresh loses nothing) ----------
+// The current letter is always queue[samples.length], so "redo" just removes the last sample.
+let session = null;
+let saveFailed = false;
+
+function save() {
+  try { localStorage.setItem(STORE, JSON.stringify(session)); saveFailed = false; }
+  catch { saveFailed = true; }
+}
+function load() {
+  try { return JSON.parse(localStorage.getItem(STORE)); } catch { return null; }
+}
+function clearSession() {
+  session = null;
+  try { localStorage.removeItem(STORE); } catch {}
+}
+// Each round holds all 26 letters in random order, so stopping early still gives balanced data.
+const makeQueue = () => Array.from({ length: ROUNDS }, () => shuffle(LETTERS)).flat();
+
+// ---------- Camera and hand tracking ----------
+const video = $("video"), overlay = $("overlay"), ctx = overlay.getContext("2d");
+let landmarker = null, aspect = 4 / 3;
+
+async function startCamera() {
+  if (!navigator.mediaDevices?.getUserMedia)
+    throw new Error("This browser can't use the camera here. Open the page over https or on localhost.");
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } }, audio: false
+    });
+  } catch (e) {
+    throw new Error(e.name === "NotAllowedError"
+      ? "Camera access was blocked. Allow it in your browser's address bar, then try again."
+      : "No camera could be started. Check that no other app is using it, then try again.");
+  }
+  try {
+    video.srcObject = stream;
+    await video.play();
+    if (!landmarker) {
+      const { FilesetResolver, HandLandmarker } = await import(LIB + "/vision_bundle.mjs");
+      const files = await FilesetResolver.forVisionTasks(LIB + "/wasm");
+      const make = delegate => HandLandmarker.createFromOptions(files, {
+        baseOptions: { modelAssetPath: MODEL, delegate }, runningMode: "VIDEO", numHands: 1
+      });
+      landmarker = await make("GPU").catch(() => make("CPU"));
+    }
+  } catch (e) {
+    console.error(e);
+    stopCamera();
+    throw new Error("The hand tracker couldn't load. Check your internet connection, then try again.");
+  }
+}
+
+function stopCamera() {
+  video.srcObject?.getTracks().forEach(t => t.stop());
+  video.srcObject = null;
+}
+
+// ---------- Recording ----------
+let rec = null;           // { start, points, lost } while the user is holding space
+let lastPath = null;      // previous letter, drawn faintly so the user can check it
+let lastSeen = -Infinity, lastVideoTime = -1, running = false;
+
+function beginLetter() {
+  if (rec || $("record").hidden || !running || session.samples.length >= session.queue.length) return;
+  if (performance.now() - lastSeen > 500) return say("I can't see your hand. Move it into the picture first.", true);
+  rec = { start: performance.now(), points: [], lost: 0 };
+  lastPath = null;
+  $("stage").classList.add("rec");
+  say("Writing… let go when you finish.");
+}
+
+function endLetter() {
+  if (!rec) return;
+  const { points, lost } = rec;
+  rec = null;
+  $("stage").classList.remove("rec");
+
+  const problem = findProblem(points, lost);
+  if (problem) return say(problem, true);
+
+  const letter = session.queue[session.samples.length];
+  session.samples.push({
+    label: letter,
+    recorded_at: new Date().toISOString(),
+    aspect: round4(aspect),
+    lost_frames: lost,
+    points
+  });
+  lastPath = points.map(p => p.tip);
+  save();
+  updatePanel();
+  say(saveFailed ? `Saved ${letter}, but only until you close this page.` : `Saved ${letter}. Doesn't look right? Press Redo last.`);
+  if (session.samples.length >= session.queue.length) finish();
+}
+
+function findProblem(points, lost) {
+  if (points.length < MIN_POINTS) return "That was too short. Hold space for the whole letter.";
+  if (lost / (points.length + lost) > MAX_LOST) return "I lost sight of your hand. Try again a little slower.";
+  const xs = points.map(p => p.tip[0]), ys = points.map(p => p.tip[1]);
+  const size = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+  if (size < MIN_SIZE) return "That was very small. Write the letter bigger.";
+  return null;
+}
+
+// Coordinates: x is mirrored (so letters read the way the writer sees them) and both
+// axes are in units of frame height, so shapes aren't stretched. y grows downward.
+function readHand(landmarks, now) {
+  const point = { t: Math.round(now - (rec?.start ?? now)) };
+  for (const [name, i] of Object.entries(JOINTS))
+    point[name] = [round4((1 - landmarks[i].x) * aspect), round4(landmarks[i].y)];
+  return point;
+}
+
+function loop() {
+  if (!running) return;
+  if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+    lastVideoTime = video.currentTime;
+    if (overlay.width !== video.videoWidth || overlay.height !== video.videoHeight) {
+      overlay.width = video.videoWidth;
+      overlay.height = video.videoHeight;
+      aspect = video.videoWidth / video.videoHeight;
+      $("stage").style.aspectRatio = aspect;
+    }
+    const now = performance.now();
+    const hand = landmarker.detectForVideo(video, now).landmarks[0];
+    if (hand) lastSeen = now;
+    const point = hand && readHand(hand, now);
+    if (rec) {
+      if (point) rec.points.push(point); else rec.lost++;
+      if (now - rec.start > MAX_MS) endLetter();
+    }
+    draw(point?.tip);
+  }
+  requestAnimationFrame(loop);
+}
+
+function draw(tip) {
+  const h = overlay.height;
+  ctx.clearRect(0, 0, overlay.width, h);
+  const path = rec ? rec.points.map(p => p.tip) : lastPath;
+  if (path?.length) {
+    ctx.lineJoin = ctx.lineCap = "round";
+    for (const [color, width] of [["rgba(0,0,0,.6)", h / 40], [rec ? "#5fd3ac" : "#ffffff", h / 80]]) {
+      ctx.strokeStyle = color; ctx.lineWidth = width;
+      ctx.beginPath();
+      path.forEach(([x, y], i) => i ? ctx.lineTo(x * h, y * h) : ctx.moveTo(x * h, y * h));
+      ctx.stroke();
+    }
+  }
+  if (tip) {
+    ctx.beginPath(); ctx.arc(tip[0] * h, tip[1] * h, h / 50, 0, Math.PI * 2);
+    ctx.fillStyle = "#5fd3ac"; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = "#000"; ctx.stroke();
+  }
+}
+
+// ---------- Screens ----------
+function say(text, bad = false) {
+  $("status").textContent = text;
+  $("status").classList.toggle("bad", bad);
+}
+
+function updatePanel() {
+  const n = session.samples.length, total = session.queue.length;
+  $("target").textContent = session.queue[n] ?? "";
+  $("count").textContent = `${n} of ${total} letters`;
+  $("bar").max = total; $("bar").value = n;
+  $("redo").disabled = $("finish").disabled = n === 0;
+}
+
+function openRecorder() {
+  show("record");
+  running = true; lastVideoTime = -1; lastPath = null;
+  updatePanel();
+  say("Move your finger to where the letter starts.");
+  requestAnimationFrame(loop);
+}
+
+function finish() {
+  running = false; rec = null; lastSeen = -Infinity;
+  $("stage").classList.remove("rec");
+  stopCamera();
+  const n = session.samples.length;
+  $("doneText").textContent = `You recorded ${n} letter${n === 1 ? "" : "s"}.`;
+  $("doneCode").textContent = session.participant;
+  $("back").hidden = n >= session.queue.length;
+  $("doneNote").textContent = "";
+  show("done");
+}
+
+function download() {
+  const data = {
+    format: "airscript-v1",
+    participant: session.participant,
+    session: session.id,
+    handedness: session.handedness,
+    units: "x and y in frame heights, x mirrored, y down, t in ms",
+    samples: session.samples
+  };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: "application/json" }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: `airscript_${session.participant}_${session.id}.json` });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  session.downloaded = session.samples.length;
+  save();
+}
+
+async function withCamera(button, errorBox, before) {
+  $(errorBox).textContent = "";
+  const label = button.textContent;
+  button.disabled = true; button.textContent = "Starting…";
+  try { await startCamera(); before?.(); openRecorder(); }
+  catch (e) { $(errorBox).textContent = e.message; }
+  finally { button.disabled = false; button.textContent = label; }
+}
+
+function newPerson() {
+  const unsaved = session.samples.length > (session.downloaded ?? 0);
+  if (unsaved && !confirm("These letters haven't been downloaded and will be deleted. Continue?")) return;
+  clearSession();
+  $("handed").value = ""; $("code").value = ""; $("consent").checked = false;
+  $("introError").textContent = "";
+  show("intro");
+}
+
+// ---------- Events ----------
+$("start").onclick = e => {
+  const code = $("code").value.trim().toUpperCase();
+  const error =
+    !$("handed").value ? "Choose which hand you'll write with." :
+    code && !/^[A-Z2-9]{6}$/.test(code) ? "That code doesn't look right. It has 6 letters and numbers." :
+    !$("consent").checked ? "Tick the box to agree before starting." : "";
+  if (error) { $("introError").textContent = error; return; }
+  withCamera(e.currentTarget, "introError", () => {
+    session = {
+      participant: code || newCode(),
+      id: newCode(),
+      handedness: $("handed").value,
+      queue: makeQueue(),
+      samples: []
+    };
+    save();
+  });
+};
+$("continue").onclick = e => withCamera(e.currentTarget, "resumeError");
+$("resumeDownload").onclick = download;
+$("discard").onclick = newPerson;
+$("redo").onclick = () => {
+  if (rec) return;
+  const { label } = session.samples.pop();
+  lastPath = null;
+  save(); updatePanel();
+  say(`Removed ${label}. Write it again.`);
+};
+$("finish").onclick = finish;
+$("download").onclick = () => { download(); $("doneNote").textContent = "Check your Downloads folder for the file."; };
+$("back").onclick = e => withCamera(e.currentTarget, "doneNote");
+$("next").onclick = newPerson;
+
+// Space is reserved for writing on the recording screen; Enter still presses buttons.
+addEventListener("keydown", e => {
+  if (e.code !== "Space" || $("record").hidden) return;
+  e.preventDefault();
+  if (!e.repeat) beginLetter();
+});
+addEventListener("keyup", e => {
+  if (e.code !== "Space" || $("record").hidden) return;
+  e.preventDefault();
+  endLetter();
+});
+$("hold").addEventListener("pointerdown", e => { $("hold").setPointerCapture(e.pointerId); beginLetter(); });
+$("hold").addEventListener("pointerup", endLetter);
+$("hold").addEventListener("pointercancel", endLetter);
+$("hold").addEventListener("contextmenu", e => e.preventDefault());
+addEventListener("blur", endLetter);
+
+// ---------- Start ----------
+session = load();
+if (session?.samples?.length) {
+  const n = session.samples.length;
+  $("resumeText").textContent = `This browser has ${n} of ${session.queue.length} letters saved for code ${session.participant}. Continue only if that's you.`;
+  $("continue").hidden = n >= session.queue.length;
+  show("resume");
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+.DS_Store
+.Rhistory
+__pycache__/
+.venv/
+.ipynb_checkpoints/
+
+# Volunteer recordings stay private until you decide to publish the dataset
+data/raw/
