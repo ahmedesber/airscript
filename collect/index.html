@@ -70,8 +70,9 @@
     <ol>
       <li>Sit so the camera can see your hand, with light in front of you.</li>
       <li>Point your index finger up and move it to where the letter starts.</li>
-      <li>Hold the <strong>space bar</strong> with your other hand, write the capital letter, then let go.</li>
-      <li>Write each letter in one continuous movement, even letters like A or X. Include every line, such as the bar across the A.</li>
+      <li>Hold the <strong>space bar</strong> with your other hand to write, and let go to lift your "pen".</li>
+      <li>To add another line, move your finger and hold the space bar again. For example, an A can be two or three lines.</li>
+      <li>When the whole capital letter is finished, press <strong>Next</strong> (or Enter). Made a mistake? Press <strong>Clear</strong>.</li>
     </ol>
 
     <h2>What gets saved</h2>
@@ -109,10 +110,11 @@
     <div>
       <div class="muted">Write this letter</div>
       <div id="target" aria-live="polite"></div>
-      <p class="muted" style="margin-bottom:8px">Include every line, in one movement.</p>
+      <p class="muted" style="margin-bottom:8px">Let go to lift your pen. Hold again to add a line.</p>
       <p id="status" role="status"></p>
       <button id="hold" class="primary">Hold space (or this button) to write</button>
-      <div class="actions"><button id="redo">Redo last</button><button id="finish">Finish early</button></div>
+      <button id="nextLetter" style="width:100%; margin-top:10px">Next letter (Enter)</button>
+      <div class="actions"><button id="clear">Clear</button><button id="redo">Previous letter</button><button id="finish">Finish early</button></div>
       <p class="muted" id="count" style="margin:18px 0 4px"></p>
       <progress id="bar" aria-label="Letters completed"></progress>
     </div>
@@ -137,17 +139,18 @@
 // ---------- Settings ----------
 const LETTERS = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"];
 const ROUNDS = 5;               // times each person writes every letter
-const MIN_POINTS = 8;           // fewer tracked frames than this = rejected
+const MIN_STROKE_POINTS = 3;    // shorter holds are treated as accidental taps
+const MIN_POINTS = 8;           // a whole letter needs at least this many tracked frames
 const MAX_LOST = 0.25;          // rejected if the hand is missing in more than 25% of frames
 const MIN_SIZE = 0.08;          // letter must span at least 8% of the frame height
-const MAX_MS = 15000;           // stop a recording automatically after 15 s
+const MAX_MS = 15000;           // end a single line automatically after 15 s
 // Keep this version: newer releases (checked 1.5.0) send usage metrics to Google, which would
 // make the privacy text on this page untrue and require asking volunteers for extra consent.
 const LIB = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21";
 const MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
 // MediaPipe landmark numbers -> names used in the saved file
 const JOINTS = { tip: 8, thumb: 4, wrist: 0, knuckle: 9 };
-const STORE = "airscript-session-v1";
+const STORE = "airscript-session-v2";
 
 // ---------- Helpers ----------
 const $ = id => document.getElementById(id);
@@ -228,56 +231,79 @@ function stopCamera() {
 }
 
 // ---------- Recording ----------
-let rec = null;           // { start, points, lost } while the user is holding space
-let lastPath = null;      // previous letter, drawn faintly so the user can check it
+let rec = null;           // { start, t0, points, lost } while the user is holding space
+let pending = null;       // letter in progress: { t0, strokes, lost }. Saved only by Next.
 let lastSeen = -Infinity, lastVideoTime = -1, running = false;
 
 function beginLetter() {
   if (rec || $("record").hidden || !running || session.samples.length >= session.queue.length) return;
   if (performance.now() - lastSeen > 500) return say("I can't see your hand. Move it into the picture first.", true);
-  rec = { start: performance.now(), points: [], lost: 0 };
-  lastPath = null;
+  const now = performance.now();
+  rec = { start: now, t0: pending?.t0 ?? now, points: [], lost: 0 };
   $("stage").classList.add("rec");
-  say("Writing… let go when you finish.");
+  updatePanel();
+  say("Writing… let go to lift your pen.");
 }
 
 function endLetter() {
   if (!rec) return;
-  const { points, lost } = rec;
+  const { points, lost, t0 } = rec;
   rec = null;
   $("stage").classList.remove("rec");
 
-  const problem = findProblem(points, lost);
-  if (problem) return say(problem, true);
-
-  const letter = session.queue[session.samples.length];
-  session.samples.push({
-    label: letter,
-    recorded_at: new Date().toISOString(),
-    aspect: round4(aspect),
-    lost_frames: lost,
-    points
-  });
-  lastPath = points.map(p => p.tip);
-  save();
+  const again = pending ? " Your other lines are still here." : "";
+  let problem = null;
+  if (points.length < MIN_STROKE_POINTS) problem = "That was too short. Hold space while you write.";
+  else if (lost / (points.length + lost) > MAX_LOST) problem = "I lost sight of your hand, so that line wasn't added. Try it a little slower.";
+  if (!problem) {
+    pending ??= { t0, strokes: [], lost: 0 };
+    pending.strokes.push(points);
+    pending.lost += lost;
+  }
   updatePanel();
-  say(saveFailed ? `Saved ${letter}, but only until you close this page.` : `Saved ${letter}. Doesn't look right? Press Redo last.`);
-  if (session.samples.length >= session.queue.length) finish();
+  if (problem) return say(problem + again, true);
+  say(`Hold again to add a line. If your ${session.queue[session.samples.length]} is finished, press Next.`);
 }
 
-function findProblem(points, lost) {
-  if (points.length < MIN_POINTS) return "That was too short. Hold space for the whole letter.";
-  if (lost / (points.length + lost) > MAX_LOST) return "I lost sight of your hand. Try again a little slower.";
-  const xs = points.map(p => p.tip[0]), ys = points.map(p => p.tip[1]);
+function letterProblem() {
+  const tips = pending.strokes.flat().map(p => p.tip);
+  if (tips.length < MIN_POINTS) return "That's too short to be a letter. Add to it, or press Clear.";
+  const xs = tips.map(p => p[0]), ys = tips.map(p => p[1]);
   const size = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
-  if (size < MIN_SIZE) return "That was very small. Write the letter bigger.";
-  return null;
+  return size < MIN_SIZE ? "That's very small. Press Clear and write it bigger." : null;
+}
+
+// The only place a letter is saved.
+function nextLetter() {
+  if (rec || !pending) return;
+  const problem = letterProblem();
+  if (problem) return say(problem, true);
+  const label = session.queue[session.samples.length];
+  session.samples.push({
+    label,
+    recorded_at: new Date().toISOString(),
+    aspect: round4(aspect),
+    lost_frames: pending.lost,
+    points: pending.strokes.flatMap((points, stroke) => points.map(p => ({ stroke, ...p })))
+  });
+  pending = null;
+  save();
+  if (session.samples.length >= session.queue.length) return finish();
+  updatePanel();
+  say(saveFailed ? `Saved ${label}, but only until you close this page.` : `Saved ${label}. Now write the next letter.`);
+}
+
+function clearLetter() {
+  if (rec || !pending) return;
+  pending = null;
+  updatePanel();
+  say("Cleared. Write the letter again.");
 }
 
 // Coordinates: x is mirrored (so letters read the way the writer sees them) and both
 // axes are in units of frame height, so shapes aren't stretched. y grows downward.
 function readHand(landmarks, now) {
-  const point = { t: Math.round(now - (rec?.start ?? now)) };
+  const point = { t: Math.round(now - (rec?.t0 ?? now)) };
   for (const [name, i] of Object.entries(JOINTS))
     point[name] = [round4((1 - landmarks[i].x) * aspect), round4(landmarks[i].y)];
   return point;
@@ -309,13 +335,13 @@ function loop() {
 function draw(tip) {
   const h = overlay.height;
   ctx.clearRect(0, 0, overlay.width, h);
-  const path = rec ? rec.points.map(p => p.tip) : lastPath;
-  if (path?.length) {
-    ctx.lineJoin = ctx.lineCap = "round";
-    for (const [color, width] of [["rgba(0,0,0,.6)", h / 40], [rec ? "#5fd3ac" : "#ffffff", h / 80]]) {
-      ctx.strokeStyle = color; ctx.lineWidth = width;
+  const lines = [...(pending?.strokes ?? []), ...(rec ? [rec.points] : [])];
+  ctx.lineJoin = ctx.lineCap = "round";
+  for (const [color, width] of [["rgba(0,0,0,.6)", h / 40], [rec ? "#5fd3ac" : "#ffffff", h / 80]]) {
+    ctx.strokeStyle = color; ctx.lineWidth = width;
+    for (const line of lines) {
       ctx.beginPath();
-      path.forEach(([x, y], i) => i ? ctx.lineTo(x * h, y * h) : ctx.moveTo(x * h, y * h));
+      line.forEach(({ tip: [x, y] }, i) => i ? ctx.lineTo(x * h, y * h) : ctx.moveTo(x * h, y * h));
       ctx.stroke();
     }
   }
@@ -337,12 +363,15 @@ function updatePanel() {
   $("target").textContent = session.queue[n] ?? "";
   $("count").textContent = `${n} of ${total} letters`;
   $("bar").max = total; $("bar").value = n;
-  $("redo").disabled = $("finish").disabled = n === 0;
+  $("redo").disabled = !!rec || n === 0;
+  $("finish").disabled = !!rec || n === 0;
+  $("nextLetter").disabled = $("clear").disabled = !!rec || !pending;
+  $("nextLetter").classList.toggle("primary", !!pending);
 }
 
 function openRecorder() {
   show("record");
-  running = true; lastVideoTime = -1; lastPath = null;
+  running = true; lastVideoTime = -1; pending = null;
   updatePanel();
   say("Move your finger to where the letter starts.");
   requestAnimationFrame(loop);
@@ -362,11 +391,11 @@ function finish() {
 
 function download() {
   const data = {
-    format: "airscript-v1",
+    format: "airscript-v2",
     participant: session.participant,
     session: session.id,
     handedness: session.handedness,
-    units: "x and y in frame heights, x mirrored, y down, t in ms",
+    units: "x and y in frame heights, x mirrored, y down, t in ms from the first line, stroke counts from 0",
     samples: session.samples
   };
   const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: "application/json" }));
@@ -420,20 +449,32 @@ $("discard").onclick = newPerson;
 $("redo").onclick = () => {
   if (rec) return;
   const { label } = session.samples.pop();
-  lastPath = null;
+  pending = null;
   save(); updatePanel();
-  say(`Removed ${label}. Write it again.`);
+  say(`Back to ${label}. Write it again.`);
 };
-$("finish").onclick = finish;
+$("nextLetter").onclick = nextLetter;
+$("clear").onclick = clearLetter;
+$("finish").onclick = () => {
+  if (pending && !confirm("The letter on screen isn't saved yet. Finish without it? To keep it, choose Cancel and press Next.")) return;
+  pending = null;
+  finish();
+};
 $("download").onclick = () => { download(); $("doneNote").textContent = "Check your Downloads folder for the file."; };
 $("back").onclick = e => withCamera(e.currentTarget, "doneNote");
 $("next").onclick = newPerson;
 
-// Space is reserved for writing on the recording screen; Enter still presses buttons.
+// Space is reserved for writing on the recording screen. Enter means Next, unless another button has focus.
 addEventListener("keydown", e => {
   if (e.code !== "Space" || $("record").hidden) return;
   e.preventDefault();
   if (!e.repeat) beginLetter();
+});
+addEventListener("keydown", e => {
+  if (e.key !== "Enter" || $("record").hidden) return;
+  if (["redo", "finish", "clear"].includes(document.activeElement?.id)) return;
+  e.preventDefault();
+  if (!e.repeat) nextLetter();
 });
 addEventListener("keyup", e => {
   if (e.code !== "Space" || $("record").hidden) return;

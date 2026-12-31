@@ -20,7 +20,7 @@ Put the files you receive in `data/raw/`.
 
 ## Data format
 
-One JSON file per session:
+One JSON file per session. `format` is `airscript-v2` for the current page:
 
 | Field | Meaning |
 |---|---|
@@ -37,8 +37,10 @@ Each sample:
 | `recorded_at` | UTC time |
 | `aspect` | Camera frame width divided by height |
 | `lost_frames` | Frames during the letter where no hand was found |
-| `points` | One entry per tracked frame: `t` in ms, plus `[x, y]` for `tip`, `thumb`, `wrist` and `knuckle` |
+| `points` | One entry per tracked frame: `stroke` (0 for the first line, 1 for the second, and so on), `t` in ms since the letter began, plus `[x, y]` for `tip`, `thumb`, `wrist` and `knuckle` |
 
 `x` and `y` are in units of frame height. `x` is mirrored so letters read the way the writer saw them, and `y` grows downward. The time between points varies with camera and computer speed, so resample before training.
 
 If a volunteer downloads twice in one session, the files share the same `session` code; keep the one with the most samples.
+
+Files marked `airscript-v1` came from an earlier page where each letter was one continuous movement. They have no `stroke` field, and letters such as A and E include the movements between lines.
