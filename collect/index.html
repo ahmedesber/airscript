@@ -113,6 +113,7 @@
       <div id="target" aria-live="polite"></div>
       <p class="muted" style="margin-bottom:8px">Keep your other fingers curled in. If the line jumps, press Clear.</p>
       <p id="status" role="status"></p>
+      <p id="tip" role="status" style="color:var(--bad); margin-bottom:10px"></p>
       <button id="hold" class="primary">Hold space (or this button) to write</button>
       <button id="nextLetter" style="width:100%; margin-top:10px">Next letter (Enter)</button>
       <div class="actions"><button id="clear">Clear</button><button id="redo">Previous letter</button><button id="finish">Finish early</button></div>
@@ -145,6 +146,8 @@ const MIN_POINTS = 8;           // a whole letter needs at least this many track
 const MAX_LOST = 0.25;          // rejected if the hand is missing in more than 25% of frames
 const MIN_SIZE = 0.08;          // letter must span at least 8% of the frame height
 const MAX_MS = 15000;           // end a single line automatically after 15 s
+const SLOW_FPS = 24;            // below this, suggest more light
+const SMALL_HAND = 0.14;        // wrist to knuckle, as a share of the frame height
 // Keep this version: newer releases (checked 1.5.0) send usage metrics to Google, which would
 // make the privacy text on this page untrue and require asking volunteers for extra consent.
 const LIB = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21";
@@ -310,27 +313,53 @@ function readHand(landmarks, now) {
   return point;
 }
 
-function loop() {
-  if (!running) return;
-  if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
-    lastVideoTime = video.currentTime;
-    if (overlay.width !== video.videoWidth || overlay.height !== video.videoHeight) {
-      overlay.width = video.videoWidth;
-      overlay.height = video.videoHeight;
-      aspect = video.videoWidth / video.videoHeight;
-      $("stage").style.aspectRatio = aspect;
+// Runs onFrame once per camera picture, whatever the screen's refresh rate.
+let loopId = 0;
+function startLoop() {
+  const id = ++loopId;
+  const perFrame = "requestVideoFrameCallback" in HTMLVideoElement.prototype;
+  const next = () => perFrame ? video.requestVideoFrameCallback(step) : requestAnimationFrame(step);
+  const step = () => {
+    if (!running || id !== loopId) return;
+    if (perFrame || (video.readyState >= 2 && video.currentTime !== lastVideoTime)) {
+      lastVideoTime = video.currentTime;
+      onFrame();
     }
-    const now = performance.now();
-    const hand = landmarker.detectForVideo(video, now).landmarks[0];
-    if (hand) lastSeen = now;
-    const point = hand && readHand(hand, now);
-    if (rec) {
-      if (point) rec.points.push(point); else rec.lost++;
-      if (now - rec.start > MAX_MS) endLetter();
-    }
-    draw(point?.tip);
+    next();
+  };
+  frameTimes = [];
+  next();
+}
+
+function onFrame() {
+  if (overlay.width !== video.videoWidth || overlay.height !== video.videoHeight) {
+    overlay.width = video.videoWidth;
+    overlay.height = video.videoHeight;
+    aspect = video.videoWidth / video.videoHeight;
+    $("stage").style.aspectRatio = aspect;
   }
-  requestAnimationFrame(loop);
+  const now = performance.now();
+  const hand = landmarker.detectForVideo(video, now).landmarks[0];
+  if (hand) lastSeen = now;
+  const point = hand && readHand(hand, now);
+  if (rec) {
+    if (point) rec.points.push(point); else rec.lost++;
+    if (now - rec.start > MAX_MS) endLetter();
+  }
+  draw(point?.tip);
+  checkCamera(now, point);
+}
+
+// A slow camera or a distant hand makes the line jump, so suggest a fix.
+let frameTimes = [];
+function checkCamera(now, point) {
+  frameTimes.push(now);
+  if (frameTimes.length <= 60) return;
+  const fps = 60000 / (now - frameTimes.shift());
+  const handSize = point && Math.hypot(point.wrist[0] - point.knuckle[0], point.wrist[1] - point.knuckle[1]);
+  $("tip").textContent =
+    fps < SLOW_FPS ? "Your camera is running slowly. Turn on more light and close other apps." :
+    handSize && handSize < SMALL_HAND ? "Your hand looks small. Move a little closer to the camera." : "";
 }
 
 function draw(tip) {
@@ -375,7 +404,7 @@ function openRecorder() {
   running = true; lastVideoTime = -1; pending = null;
   updatePanel();
   say("Move your finger to where the letter starts.");
-  requestAnimationFrame(loop);
+  startLoop();
 }
 
 function finish() {
