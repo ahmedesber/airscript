@@ -17,6 +17,27 @@ def to_tensors(X, labels):
     return inputs, answers
 
 
+def vary(inputs):
+    """Change each letter slightly, so the network sees a new version every time.
+
+    The changes stay small on purpose: an upside-down M would look like a W.
+    """
+    count = len(inputs)
+    x, y, pen_down = inputs.unbind(dim=1)
+
+    def random_amount(limit):
+        return (torch.rand(count, 1) * 2 - 1) * limit  # between -limit and +limit
+
+    x = x * (1 + random_amount(0.2))  # make it up to 20% wider or narrower
+    x = x + y * random_amount(0.2)    # lean it left or right
+    angle = random_amount(0.25)       # tilt it by up to about 14 degrees
+    x, y = x * angle.cos() - y * angle.sin(), x * angle.sin() + y * angle.cos()
+
+    x = x + torch.randn_like(x) * 0.01  # add a little shake
+    y = y + torch.randn_like(y) * 0.01
+    return torch.stack([x, y, pen_down], dim=1)
+
+
 def build_network():
     return nn.Sequential(
         # Each Conv1d slides along the letter looking for small patterns, like curves and corners.
@@ -39,7 +60,7 @@ def train(inputs, answers, seed=0):
     for epoch in range(EPOCHS):
         for batch in torch.randperm(len(inputs)).split(BATCH_SIZE):
             optimizer.zero_grad()
-            guesses = network(inputs[batch])
+            guesses = network(vary(inputs[batch]))
             loss = measure_loss(guesses, answers[batch])  # how wrong the guesses are
             loss.backward()   # work out how each weight should change
             optimizer.step()  # change the weights a little
