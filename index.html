@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AirScript: write letters in the air</title>
+<meta name="description" content="Write a letter in the air with your finger and a neural network reads it, live in your browser.">
+<style>
+  :root {
+    --bg: #f4f6f5; --ink: #14211d; --muted: #55645e; --line: #cdd6d2;
+    --card: #ffffff; --accent: #0b6b50; --on-accent: #ffffff; --bad: #a8321f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #101715; --ink: #e8efec; --muted: #9dada6; --line: #2f3c37;
+      --card: #18211e; --accent: #5fd3ac; --on-accent: #08261c; --bad: #ff9a85;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1040px; margin: 0 auto; padding: 28px 20px 40px; }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 8px; }
+  p { margin: 0 0 12px; max-width: 62ch; }
+  ol { margin: 0 0 18px; padding-left: 1.3em; max-width: 62ch; }
+  a { color: var(--accent); }
+  .muted { color: var(--muted); }
+  #intro { max-width: 640px; margin: 0 auto; }
+  button {
+    font: inherit; font-weight: 600; border-radius: 8px; padding: 11px 20px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--card); color: var(--ink);
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+  #live { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 24px; align-items: start; }
+  #stage { position: relative; background: #000; border-radius: 12px; overflow: hidden; aspect-ratio: 4 / 3; }
+  #stage video, #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #stage video { transform: scaleX(-1); }
+  #stage.rec { outline: 5px solid var(--accent); }
+  #answer { font-size: 9rem; line-height: 1; font-weight: 700; min-height: 1em; }
+  #answer.unsure { color: var(--muted); }
+  #sure { min-height: 1.5em; font-weight: 600; margin: 6px 0 12px; }
+  #chances { list-style: none; margin: 0 0 16px; padding: 0; min-height: 96px; }
+  #chances li { display: grid; grid-template-columns: 1.4em 1fr 3em; gap: 8px; align-items: center; height: 32px; }
+  #chances i { display: block; height: 10px; border-radius: 5px; background: var(--accent); min-width: 2px; }
+  #chances span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  #hold { width: 100%; padding: 18px; touch-action: none; user-select: none; -webkit-user-select: none; }
+  #clear { width: 100%; margin-top: 10px; }
+  #status { min-height: 3em; margin: 14px 0 0; }
+  .bad { color: var(--bad); }
+  @media (max-width: 760px) {
+    #live { grid-template-columns: 1fr; gap: 12px; }
+    #stage { max-height: 52vh; }
+    #result { display: grid; grid-template-columns: auto 1fr; column-gap: 20px; align-items: center; }
+    #answer { font-size: 5rem; grid-row: span 2; min-width: 1em; }
+    #sure { margin: 0; }
+    #chances { margin: 0 0 8px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <section id="intro">
+    <h1>Write a letter in the air</h1>
+    <p>Point at your camera, draw a capital letter with your finger, and a small neural network will read it.</p>
+    <ol>
+      <li>Make a fist with only your index finger pointing up.</li>
+      <li>Hold the <strong>space bar</strong> (or the button) with your other hand while you write.</li>
+      <li>Let go to lift your pen. Hold again to add another line.</li>
+      <li>Rest for two seconds, then start the next letter.</li>
+    </ol>
+    <p class="muted">Everything runs in your browser. Your video never leaves this device.</p>
+    <p id="error" class="bad" role="alert"></p>
+    <button class="primary" id="start">Turn on camera</button>
+  </section>
+
+  <section id="live" hidden>
+    <div id="stage"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
+    <div>
+      <div id="result">
+        <div id="answer" aria-live="polite"></div>
+        <div id="sure"></div>
+        <ul id="chances" aria-label="Most likely letters"></ul>
+      </div>
+      <button id="hold" class="primary">Hold space (or this button) to write</button>
+      <button id="clear">Clear</button>
+      <p id="status" class="muted" role="status"></p>
+    </div>
+  </section>
+
+  <p style="margin:32px auto 0; text-align:center"><a href="https://github.com/ahmedesber/airscript">How it was built</a></p>
+</main>
+
+<script type="module">
+import { cleanLetter, NUM_POINTS } from "./demo/clean.js";
+
+// ---------- Settings ----------
+const NEW_LETTER_MS = 2000;   // in the recordings, most pauses between lines were shorter than this
+const MIN_STROKE_POINTS = 3;  // shorter holds are accidental taps
+const MIN_SIZE = 0.08;        // the letter must span 8% of the frame height, as in the recordings
+const UNSURE = 0.5;           // below this chance, say so
+const SLOW_FPS = 24;
+const TIP = 8;                // MediaPipe's number for the index fingertip
+// Keep this version: newer releases (checked 1.5.0) send usage metrics to Google.
+const TRACKER = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21";
+const HAND_MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+const RUNTIME = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
+
+const $ = id => document.getElementById(id);
+const video = $("video"), overlay = $("overlay"), ctx = overlay.getContext("2d");
+
+// ---------- Loading ----------
+let landmarker, reader, ort;
+
+async function loadTracker() {
+  const { FilesetResolver, HandLandmarker } = await import(TRACKER + "/vision_bundle.mjs");
+  const files = await FilesetResolver.forVisionTasks(TRACKER + "/wasm");
+  const make = delegate => HandLandmarker.createFromOptions(files, {
+    baseOptions: { modelAssetPath: HAND_MODEL, delegate }, runningMode: "VIDEO", numHands: 1
+  });
+  landmarker = await make("GPU").catch(() => make("CPU"));
+}
+
+async function loadReader() {
+  ort = await import(RUNTIME + "ort.wasm.min.mjs");
+  ort.env.wasm.wasmPaths = RUNTIME;
+  ort.env.wasm.numThreads = 1;
+  reader = await ort.InferenceSession.create("./demo/letters.onnx");
+}
+
+async function openCamera() {
+  if (!navigator.mediaDevices?.getUserMedia)
+    throw new Error("This browser can't use the camera here. Open the page over https or on localhost.");
+  try {
+    video.srcObject = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } }, audio: false
+    });
+  } catch (e) {
+    throw new Error(e.name === "NotAllowedError"
+      ? "Camera access was blocked. Allow it in your browser's address bar, then try again."
+      : "No camera could be started. Check that no other app is using it, then try again.");
+  }
+  await video.play();
+}
+
+$("start").onclick = async () => {
+  const button = $("start");
+  button.disabled = true; button.textContent = "Starting…"; $("error").textContent = "";
+  try {
+    await openCamera();
+    await Promise.all([landmarker || loadTracker(), reader || loadReader()]).catch(e => {
+      console.error(e);
+      throw new Error("The page couldn't finish loading. Check your internet connection, then try again.");
+    });
+    $("intro").hidden = true; $("live").hidden = false;
+    say("Move your finger to where the letter starts.");
+    nextFrame();
+  } catch (e) {
+    video.srcObject?.getTracks().forEach(t => t.stop());
+    $("error").textContent = e.message;
+  }
+  button.disabled = false; button.textContent = "Turn on camera";
+};
+
+// ---------- Writing ----------
+let lines = [];          // finished lines of the current letter, each a list of [x, y]
+let line = null;         // the line being written now
+let lastSeen = -Infinity, lastLineEnd = 0, letterId = 0;
+
+function startLine() {
+  if (line || $("live").hidden) return;
+  const now = performance.now();
+  if (now - lastSeen > 500) return say("I can't see your hand. Move it into the picture first.", true);
+  if (lines.length && now - lastLineEnd > NEW_LETTER_MS) clear();
+  line = [];
+  $("stage").classList.add("rec");
+  say("Writing… let go to lift your pen.");
+}
+
+function endLine() {
+  if (!line) return;
+  const finished = line;
+  line = null;
+  lastLineEnd = performance.now();
+  $("stage").classList.remove("rec");
+  if (finished.length < MIN_STROKE_POINTS) return say("That was too short. Hold space while you write.", true);
+  lines.push(finished);
+  read();
+}
+
+function clear() {
+  lines = []; letterId++;
+  $("answer").textContent = $("sure").textContent = "";
+  $("chances").replaceChildren();
+  say("Move your finger to where the letter starts.");
+}
+
+// ---------- Reading ----------
+async function read() {
+  const points = lines.flat(), xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+  const size = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+  const input = size >= MIN_SIZE && cleanLetter(lines);
+  if (!input) return say("That's very small. Keep going, or press Clear and write bigger.", true);
+
+  const id = ++letterId;
+  const output = await reader.run({ letter: new ort.Tensor("float32", input, [1, 3, NUM_POINTS]) });
+  if (id !== letterId) return;   // a newer line or Clear came first
+
+  const top = [...output.chances.data]
+    .map((chance, i) => ({ letter: String.fromCharCode(65 + i), chance }))
+    .sort((a, b) => b.chance - a.chance).slice(0, 3);
+  const percent = c => c > 0.99 ? ">99%" : Math.round(c * 100) + "%";
+  const unsure = top[0].chance < UNSURE;
+  $("answer").textContent = top[0].letter;
+  $("answer").classList.toggle("unsure", unsure);
+  $("sure").textContent = unsure ? "Not sure" : `${percent(top[0].chance)} sure`;
+  $("chances").replaceChildren(...top.map(({ letter, chance }) => {
+    const row = document.createElement("li"), name = document.createElement("span"),
+      bar = document.createElement("i"), value = document.createElement("span");
+    name.textContent = letter; bar.style.width = chance * 100 + "%"; value.textContent = percent(chance);
+    row.append(name, bar, value);
+    return row;
+  }));
+  say("Add another line, or rest for two seconds to start a new letter.");
+}
+
+// ---------- Camera pictures ----------
+const perFrame = "requestVideoFrameCallback" in HTMLVideoElement.prototype;
+let lastVideoTime = -1, frameTimes = [];
+function nextFrame() {
+  if (perFrame) video.requestVideoFrameCallback(onFrame); else requestAnimationFrame(onFrame);
+}
+
+function onFrame() {
+  nextFrame();
+  if (!perFrame && (video.readyState < 2 || video.currentTime === lastVideoTime)) return;
+  lastVideoTime = video.currentTime;
+  if (overlay.width !== video.videoWidth || overlay.height !== video.videoHeight) {
+    overlay.width = video.videoWidth; overlay.height = video.videoHeight;
+    $("stage").style.aspectRatio = video.videoWidth / video.videoHeight;
+  }
+  const now = performance.now();
+  const hand = landmarker.detectForVideo(video, now).landmarks[0];
+  // Same coordinates as the recordings: x mirrored, both in units of frame height.
+  const tip = hand && [(1 - hand[TIP].x) * overlay.width / overlay.height, hand[TIP].y];
+  if (tip) { lastSeen = now; line?.push(tip); }
+  draw(tip, now);
+
+  frameTimes.push(now);
+  if (frameTimes.length > 60 && 60000 / (now - frameTimes.shift()) < SLOW_FPS && !line && !lines.length)
+    say("Your camera is running slowly. Turn on more light and close other apps.", true);
+}
+
+function draw(tip, now) {
+  const h = overlay.height;
+  ctx.clearRect(0, 0, overlay.width, h);
+  ctx.lineJoin = ctx.lineCap = "round";
+  ctx.globalAlpha = !line && now - lastLineEnd > NEW_LETTER_MS ? 0.35 : 1;   // faded = next line starts a new letter
+  for (const [color, width] of [["rgba(0,0,0,.6)", h / 40], [line ? "#5fd3ac" : "#ffffff", h / 80]]) {
+    ctx.strokeStyle = color; ctx.lineWidth = width;
+    for (const l of line ? [...lines, line] : lines) {
+      ctx.beginPath();
+      l.forEach(([x, y], i) => i ? ctx.lineTo(x * h, y * h) : ctx.moveTo(x * h, y * h));
+      ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
+  if (tip) {
+    ctx.beginPath(); ctx.arc(tip[0] * h, tip[1] * h, h / 50, 0, Math.PI * 2);
+    ctx.fillStyle = "#5fd3ac"; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = "#000"; ctx.stroke();
+  }
+}
+
+// ---------- Buttons and keys ----------
+function say(text, bad = false) {
+  $("status").textContent = text;
+  $("status").className = bad ? "bad" : "muted";
+}
+$("clear").onclick = clear;
+const isSpace = e => e.code === "Space" && !$("live").hidden;
+addEventListener("keydown", e => { if (isSpace(e)) { e.preventDefault(); if (!e.repeat) startLine(); } });
+addEventListener("keyup", e => { if (isSpace(e)) { e.preventDefault(); endLine(); } });
+$("hold").addEventListener("pointerdown", e => { $("hold").setPointerCapture(e.pointerId); startLine(); });
+$("hold").addEventListener("pointerup", endLine);
+$("hold").addEventListener("pointercancel", endLine);
+$("hold").addEventListener("contextmenu", e => e.preventDefault());
+addEventListener("blur", endLine);
+</script>
+</body>
+</html>

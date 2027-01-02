@@ -2,7 +2,11 @@
 
 Real-time air-writing recognition: write a letter in front of your webcam and a model reads it.
 
-**Status:** collecting data.
+**Try it:** <https://ahmedesber.github.io/airscript/>
+
+The network reads about 89% of air-written letters correctly for people it has never seen (average of four training runs, tested on 336 letters from 3 people). It runs entirely in the browser.
+
+**Status:** the demo works. Collecting more handwriting to train and test on.
 
 ## Collecting data
 
