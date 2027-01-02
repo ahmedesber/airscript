@@ -2,6 +2,7 @@
 import numpy as np
 
 from clean_data import load_clean
+from pen_data import load_clean_pen
 
 
 def predict(train_X, train_labels, letter):
@@ -10,27 +11,39 @@ def predict(train_X, train_labels, letter):
     return train_labels[distances.argmin()]
 
 
-def test_model(X, labels, train, test):
-    """Return the model's guesses for the test letters and which were correct."""
-    guesses = np.array([predict(X[train], labels[train], letter) for letter in X[test]])
-    return guesses, guesses == labels[test]
+def count_correct(train_X, train_labels, test_X, test_labels):
+    guesses = np.array([predict(train_X, train_labels, letter) for letter in test_X])
+    return (guesses == test_labels).sum()
+
+
+def flatten(X):
+    """Turn each letter into one long row of 192 numbers."""
+    return X.reshape(len(X), -1)
 
 
 if __name__ == "__main__":
-    X, labels, people = load_clean()
-    X = X.reshape(len(X), -1)  # each letter becomes one long row of 192 numbers
+    air_X, air_labels, people = load_clean()
+    pen_X, pen_labels, _ = load_clean_pen()
+    air_X, pen_X = flatten(air_X), flatten(pen_X)
 
-    # Honest test: every test letter comes from someone the model has never seen.
+    # Every test letter is air-written by someone the model has never seen.
+    totals = {"air only": 0, "pen only": 0, "air + pen": 0}
     for person in np.unique(people):
         test = people == person
-        guesses, correct = test_model(X, labels, ~test, test)
-        print(f"Tested on {person}: {correct.sum()} of {len(correct)} ({correct.mean():.0%})")
-        mistakes = [f"{r}->{g}" for r, g in zip(labels[test][~correct], guesses[~correct])]
-        print("  Mistakes (real->guess):", " ".join(sorted(mistakes)))
+        training_sets = {
+            "air only": (air_X[~test], air_labels[~test]),
+            "pen only": (pen_X, pen_labels),
+            "air + pen": (
+                np.concatenate([air_X[~test], pen_X]),
+                np.concatenate([air_labels[~test], pen_labels]),
+            ),
+        }
+        print(f"Tested on {person} ({test.sum()} letters)")
+        for name, (train_X, train_labels) in training_sets.items():
+            correct = count_correct(train_X, train_labels, air_X[test], air_labels[test])
+            totals[name] += correct
+            print(f"  trained on {name}: {correct / test.sum():.0%}")
 
-    # Misleading test: random letters, so the model has seen the same person's writing.
-    scores = []
-    for seed in range(20):
-        order = np.random.default_rng(seed).permutation(len(X))
-        scores.append(test_model(X, labels, order[40:], order[:40])[1].mean())
-    print(f"Random split, for comparison only: {np.mean(scores):.0%}")
+    print("Everyone together")
+    for name, correct in totals.items():
+        print(f"  trained on {name}: {correct} of {len(air_X)} ({correct / len(air_X):.0%})")

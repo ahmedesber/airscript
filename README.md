@@ -44,3 +44,9 @@ Each sample:
 If a volunteer downloads twice in one session, the files share the same `session` code; keep the one with the most samples.
 
 Files marked `airscript-v1` came from an earlier page where each letter was one continuous movement. They have no `stroke` field, and letters such as A and E include the movements between lines.
+
+## Pen handwriting
+
+Training also uses capital letters from [UJI Pen Characters (Version 2)](https://doi.org/10.24432/C5FG8S) by Prat, Castro, Llorens, Marzal and Vilar, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). We keep only A to Z and rescale and resample each letter. Download it and put `ujipenchars2.txt` in `data/pen/`.
+
+The model is always tested on air-written letters from people it has never seen.

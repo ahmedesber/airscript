@@ -6,3 +6,6 @@ __pycache__/
 
 # Volunteer recordings stay private until you decide to publish the dataset
 data/raw/
+
+# Downloaded dataset, see README
+data/pen/
